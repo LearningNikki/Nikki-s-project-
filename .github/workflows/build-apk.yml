@@ -1,0 +1,91 @@
+name: Build NSUK Debug APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Scaffold Vite + React + Capacitor project
+        run: |
+          npm create vite@latest app -- --template react
+          cd app
+          npm install
+          npm install @capacitor/core @capacitor/cli @capacitor/android@6.1.2
+
+      - name: Copy NSUK Explorer source files
+        run: |
+          mkdir -p app/src/data app/src/components
+          cp src/App.jsx app/src/App.jsx
+          cp src/data/nsukData.js app/src/data/nsukData.js
+          cp src/components/Faculty3DCard.jsx app/src/components/Faculty3DCard.jsx
+
+      - name: Build web bundle and sync Android
+        working-directory: app
+        run: |
+          npm run build
+          npx cap init "NSUK Explorer" "ng.edu.nsuk.explorer" --web-dir dist
+          npx cap add android
+          npx cap sync android
+
+      - name: Add Android location & camera permissions
+        run: |
+          python3 -c '
+          from pathlib import Path
+          p = Path("app/android/app/src/main/AndroidManifest.xml")
+          text = p.read_text()
+          perms = [
+              "<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\" />",
+              "<uses-permission android:name=\"android.permission.ACCESS_COARSE_LOCATION\" />",
+              "<uses-permission android:name=\"android.permission.CAMERA\" />",
+          ]
+          for perm in perms:
+              if perm not in text:
+                  text = text.replace("<manifest ", "<manifest \n    ", 1)
+                  text = text.replace("<application", perm + "\n\n    <application", 1)
+          p.write_text(text)
+          '
+
+      - name: Assemble debug APK
+        working-directory: app/android
+        run: ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nsuk-explorer-debug-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="apk-build-${{ github.run_number }}"
+          APK_PATH="app/android/app/build/outputs/apk/debug/app-debug.apk"
+          SHA=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          gh release create "$TAG" "$APK_PATH" \
+            --title "NSUK Explorer APK Build #${{ github.run_number }}" \
+            --notes "Debug APK for NSUK Campus Explorer. SHA-256: $SHA"
+            
